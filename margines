@@ -1,0 +1,17 @@
+#!/bin/sh
+
+launcher=$(readlink -f -- "$0") || exit 1
+project_dir=$(dirname -- "$launcher")
+binary="$project_dir/build/margines"
+
+if [ ! -x "$binary" ]; then
+    printf 'Brak pliku wykonywalnego %s. Zbuduj aplikację zgodnie z README.md.\n' "$binary" >&2
+    exit 1
+fi
+
+runtime_dir="$project_dir/build/qt-runtime/lib"
+if [ -d "$runtime_dir" ]; then
+    export LD_LIBRARY_PATH="$runtime_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
+exec "$binary" --data-dir "$project_dir" "$@"

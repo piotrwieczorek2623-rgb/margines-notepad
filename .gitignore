@@ -1,0 +1,33 @@
+# Dane użytkownika i kopie zapasowe
+/notes/*
+!/notes/.gitkeep
+/backups/*
+!/backups/.gitkeep
+/archiwum-*/
+*.note
+*.note.bak
+*.note.bak.recovery
+conversations.json
+.margines.lock
+
+# Pliki generowane przez eksport
+/exports/*
+!/exports/pdf/
+/exports/pdf/*
+!/exports/pdf/.gitkeep
+
+# Kompilacja CMake i pliki tymczasowe Pythona
+/build*/
+/CMakeFiles/
+/CMakeCache.txt
+/cmake_install.cmake
+/CTestTestfile.cmake
+/Testing/
+__pycache__/
+*.pyc
+
+# Lokalne ustawienia z potencjalnymi sekretami
+.env
+.env.*
+!.env.example
+/.aws/
