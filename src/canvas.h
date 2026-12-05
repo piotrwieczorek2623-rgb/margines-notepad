@@ -123,6 +123,7 @@ public:
     void surroundSelection(int padding);
     void stepLayer(bool higher);
     void setDark(bool value);
+    Q_SIGNAL void themeChanged(bool dark);
     CanvasObject *item(const QString &id) const { return visuals.value(id); }
     QPointF insertion() const;
 signals:
@@ -152,11 +153,20 @@ private:
     QRectF headingFlash;
     qreal headingGlow=0;
     void edit(const QString &id);
+    void previewUml(const Object &value);
+    void editUml(Object value,int compartment=0);
+    void changeUmlRoute(const QString &id,int action,QPointF point={});
+    CanvasObject *umlTarget(QPointF p) const;
+    void resolveUmlDraft();
+    bool beginUmlHandle(const Object &edge,const CanvasObject &visual,QPointF point,qreal tolerance);
+    int umlHandleIndex=-1;
+    QString umlHover;
     void cardProperties(Object value);
     qreal cardLayer() const;
     void formatBar();
     void editCell(QString id);
-    void runCell(bool advance);
+    void runCell();
+    void resetCell(const QString &id);
     CellRunner independent, kernel;
     CellEditor *cellEditor = nullptr;
     QGraphicsProxyWidget *cellProxy = nullptr;

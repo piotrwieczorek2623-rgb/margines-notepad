@@ -1,3 +1,4 @@
+#include "uml.h"
 #include "theme.h"
 #include "document.h"
 #include <QSaveFile>
@@ -32,7 +33,7 @@ void DocumentManager::resolve() {
     const auto &stable=std::as_const(objects);
     for(qsizetype i=0;i<stable.size();++i) {
         const auto &o=stable[i];
-        if(o.connector()) connections.append({i,anchor(o.from,o.fromAnchor,o.pos),anchor(o.to,o.toAnchor,o.pos+o.end)});
+        if(o.connector() && !umlEdge(o.kind)) connections.append({i,anchor(o.from,o.fromAnchor,o.pos),anchor(o.to,o.toAnchor,o.pos+o.end)});
     }
     for(const auto &connection : std::as_const(connections)) {
         auto &o=objects[connection.index];
@@ -41,6 +42,7 @@ void DocumentManager::resolve() {
         o.fromDirection=connection.from.direction;
         o.toDirection=connection.to.direction;
     }
+    resolveUml(objects);
 }
 static QJsonArray point(QPointF p) { return {p.x(),p.y()}; }
 static QPointF point(const QJsonValue &v) {
@@ -78,6 +80,7 @@ QByteArray StorageManager::encode(const DocumentManager &doc, bool assets) {
             for(auto it=o.headingIds.cbegin();it!=o.headingIds.cend();++it) ids[QString::number(it.key())]=it.value();
             row["headings"]=ids;
         }
+        if(umlNode(o.kind) || umlEdge(o.kind)) row["uml"]=saveUml(o.uml);
         items.append(row);
     }
     QJsonObject root{{"version",1},{"title",doc.title},{"grid",doc.grid},{"snap",doc.snap},{"objects",items},{"assets",resources}};
@@ -110,7 +113,7 @@ std::optional<DocumentManager> StorageManager::decode(const QByteArray &data) {
         Object o;
         o.id=r["id"].toString();
         const int kind=r["kind"].toInt(-1);
-        if(o.id.isEmpty() || ids.contains(o.id) || kind<int(Kind::Text) || kind>int(Kind::Card)) return {};
+        if(o.id.isEmpty() || ids.contains(o.id) || kind<int(Kind::Text) || kind>int(Kind::UmlRealization)) return {};
         ids.insert(o.id);
         o.kind=Kind(kind); o.group=r["group"].toString(); o.from=r["from"].toString(); o.to=r["to"].toString();
         o.fromAnchor=point(r["fa"]); o.toAnchor=point(r["ta"]); o.pos=point(r["pos"]); o.end=point(r["end"]);
@@ -145,6 +148,7 @@ std::optional<DocumentManager> StorageManager::decode(const QByteArray &data) {
             o.card.shadowEnabled=c["shadowEnabled"].toBool(true);
             for(const auto member:c["members"].toArray()) if(member.isString()) o.card.members.append(member.toString());
         }
+        if(umlNode(o.kind) || umlEdge(o.kind)) loadUml(o.uml,r["uml"].toObject());
         o.ink=QColor(r["ink"].toString()); o.fill=QColor(r["fill"].toString()); o.stroke=QColor(r["stroke"].toString());
         o.width=qBound(.5,r["width"].toDouble(2),60.); o.angle=r["angle"].toDouble(); o.z=r["z"].toDouble();
         o.heads=qBound(0,r["heads"].toInt(1),2); o.route=qBound(0,r["route"].toInt(),2);
@@ -264,6 +268,7 @@ QString codeHtml(const QString &source,const QString &language) {
     return result+source.mid(cursor).toHtmlEscaped()+"</p>";
 }
 QString kindName(Kind k) {
+    if(umlNode(k) || umlEdge(k)) return umlName(k).first;
     static const QStringList names={"Kursor","Tekst","Zdjęcie","Strzałka","Linia","Prostokąt",
         "Zaokrąglony prostokąt","Elipsa","Romb","Trójkąt","Ramka","Kod","Wzór","Tabela",
         "Ramka informacyjna","Rysowanie","Zakreślacz","Komórka kodu","Okienko"};

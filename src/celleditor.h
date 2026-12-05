@@ -11,7 +11,8 @@ public:
     void setDark(bool dark);
 signals:
     void modified();
-    void execute(bool advance);
+    void execute();
+    void reset();
     void stop();
     void restart();
 private:

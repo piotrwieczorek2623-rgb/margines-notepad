@@ -1,3 +1,4 @@
+#include "uml.h"
 #include "conversations.h"
 #include "theme.h"
 #include "export.h"
@@ -24,6 +25,7 @@ private slots:
     void cellLanguages();
     void cellControl();
     void cellKeyboard();
+    void umlDiagrams();
     void storage();
     void pagination();
     void manyObjects();
@@ -400,6 +402,17 @@ void WorkspaceTest::cellControl() {
     QCOMPARE(results.first()[2].toString(),"Przekroczono limit czasu");
     run("Bash","sleep 60"); QTest::qWait(100); runner.stop();
     QCOMPARE(results.size(),1); QCOMPARE(results.first()[2].toString(),"Zatrzymano");
+    run("Python","answer=73",true);
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(),1,5000);
+    QSignalSpy stream(&runner,&CellRunner::progress);
+    run("Python","import time\nprint('ready',flush=True)\ntime.sleep(20)",true);
+    QTRY_VERIFY_WITH_TIMEOUT(!stream.isEmpty(),5000);
+    runner.reset("one");
+    QTRY_VERIFY_WITH_TIMEOUT(!runner.busy(),5000);
+    QVERIFY(results.isEmpty());
+    run("Python","print(answer)",true);
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(),1,5000);
+    QCOMPARE(results.first()[1].toString().trimmed(),"73");
     QTemporaryDir tmp; QFile sentinel(tmp.filePath("private")); QVERIFY(sentinel.open(QIODevice::WriteOnly)); sentinel.close();
     run("Python","import os; print(os.path.exists('"+sentinel.fileName()+"'))");
     QTRY_COMPARE_WITH_TIMEOUT(results.size(),1,12000);
@@ -416,13 +429,48 @@ void WorkspaceTest::cellKeyboard() {
     QVERIFY(view.doc.objects.first().label.startsWith("    "));
     QTest::keyClick(source,Qt::Key_Backtab,Qt::ShiftModifier);
     QCOMPARE(view.doc.objects.first().label,"print(42)");
-    QTest::keyClick(&view,Qt::Key_Return,Qt::ControlModifier);
-    QTRY_COMPARE_WITH_TIMEOUT(view.doc.objects.first().output.trimmed(),"42",5000);
-    QTest::keyClick(&view,Qt::Key_Return,Qt::ShiftModifier);
-    QCOMPARE(view.doc.objects.size(),2);
-    QTRY_VERIFY_WITH_TIMEOUT(view.doc.objects.first().runStatus!="W toku",5000);
-    QCOMPARE(view.doc.objects.first().output.trimmed(),"42");
-    QCOMPARE(view.doc.objects.last().runStatus,"Gotowa");
+    auto *reset=proxy->widget()->findChild<QToolButton*>();
+    for(auto *button:proxy->widget()->findChildren<QToolButton*>()) if(button->accessibleName().startsWith("Reset Cell")) reset=button;
+    QVERIFY(reset && reset->accessibleName().startsWith("Reset Cell"));
+    const auto initial=view.doc.objects.first();
+    reset->click();
+    QCOMPARE(view.doc.objects.first().label,"print(42)");
+    QCOMPARE(view.doc.objects.first().runStatus,"Gotowa");
+    const auto cursor=source->textCursor().position();
+    const auto selection=view.selected;
+    const auto origin=view.mapToScene(view.viewport()->rect().center());
+    for(const auto modifier:{Qt::ControlModifier,Qt::ShiftModifier,Qt::ShiftModifier,Qt::ControlModifier}) {
+        QTest::keyClick(source,Qt::Key_Return,modifier);
+        QTRY_COMPARE_WITH_TIMEOUT(view.doc.objects.first().output.trimmed(),"42",5000);
+        QCOMPARE(view.doc.objects.size(),1);
+        QCOMPARE(source->textCursor().position(),cursor);
+        QCOMPARE(view.selected,selection);
+        QCOMPARE(view.mapToScene(view.viewport()->rect().center()),origin);
+    }
+    reset->click();
+    QCOMPARE(view.doc.objects.first().output,QString());
+    QCOMPARE(view.doc.objects.first().elapsed,0);
+    QCOMPARE(view.doc.objects.first().label,initial.label);
+    QCOMPARE(view.doc.objects.first().size,initial.size);
+    auto *lang=proxy->widget()->findChild<QComboBox*>();
+    lang->setCurrentText("C");
+    source->setPlainText("int main( {");
+    QTest::keyClick(source,Qt::Key_Return,Qt::ShiftModifier);
+    QTRY_VERIFY_WITH_TIMEOUT(view.doc.objects.first().output.contains("Błąd kompilacji"),5000);
+    reset->click();
+    QCOMPARE(view.doc.objects.first().language,"C");
+    QVERIFY(view.doc.objects.first().output.isEmpty());
+    QCOMPARE(view.doc.objects.first().label,"int main( {");
+    lang->setCurrentText("Python");
+    source->setPlainText("import time\nprint('started', flush=True)\ntime.sleep(20)");
+    QTest::keyClick(source,Qt::Key_Return,Qt::ShiftModifier);
+    QTRY_COMPARE_WITH_TIMEOUT(view.doc.objects.first().runStatus,"W toku",5000);
+    QTRY_VERIFY_WITH_TIMEOUT(proxy->widget()->findChildren<QPlainTextEdit*>().last()->toPlainText().contains("started"),5000);
+    reset->click();
+    QCOMPARE(view.doc.objects.first().runStatus,"Gotowa");
+    QVERIFY(view.doc.objects.first().output.isEmpty());
+    QCOMPARE(view.doc.objects.first().label,source->toPlainText());
+    QCOMPARE(view.doc.objects.size(),1);
     view.finishEdit();
 }
 
@@ -617,6 +665,129 @@ void WorkspaceTest::documentOutline() {
         ThemeManager::apply(panel,dark);view.setDark(dark);
         QVERIFY(panel.isVisible());
     }
+}
+
+void WorkspaceTest::umlDiagrams() {
+    CanvasManager view;
+    view.resize(1050,760);view.show();view.load({});
+    QTest::qWait(35);
+    Object first,second,block;
+    for(auto *o:{&first,&second,&block}) {o->kind=Kind::UmlClass;setupUml(*o);}
+    first.pos={100,180};second.pos={660,180};block.pos={385,154};
+    first.uml.name="Person"; first.uml.attributes="- name: str<br>- age: int";
+    second.uml.name="Student"; block.uml.name="Przeszkoda";
+    view.add(first);view.add(second);view.add(block);
+    const auto left=view.item(first.id)->data;
+    const auto right=view.item(second.id)->data;
+    const QPointF a=left.pos+QPointF(left.size.width(),left.size.height()/2);
+    const QPointF b=right.pos+QPointF(0,right.size.height()/2);
+    view.choose(Kind::UmlInheritance);
+    QTest::mousePress(view.viewport(),Qt::LeftButton,Qt::NoModifier,view.mapFromScene(a));
+    QTest::mouseMove(view.viewport(),view.mapFromScene(b),25);
+    QVERIFY(view.tools.draft && view.tools.draft->routed.size()>2);
+    QTest::mouseRelease(view.viewport(),Qt::LeftButton,Qt::NoModifier,view.mapFromScene(b));
+    QCOMPARE(view.doc.objects.size(),4);
+    const auto id=view.doc.objects.last().id;
+    const auto *edge=view.doc.find(id);
+    QCOMPARE(edge->from,first.id);QCOMPARE(edge->to,second.id);
+    QVERIFY(QLineF(edge->pos,a).length()<2);
+    QVERIFY(QLineF(edge->pos+edge->end,b).length()<2);
+    const auto path=view.item(id)->outline().translated(view.item(id)->pos());
+    const auto obstacle=view.item(block.id)->data.box().translated(block.pos).adjusted(1,1,-1,-1);
+    for(int i=1;i<200;++i) QVERIFY(!obstacle.contains(path.pointAtPercent(i/200.)));
+
+    // Move a class through its normal canvas gesture, observing the edge before mouse release.
+    view.selected={first.id};
+    const auto at=left.pos+QPointF(32,32), moved=at+QPointF(-35,58);
+    QTest::mousePress(view.viewport(),Qt::LeftButton,Qt::NoModifier,view.mapFromScene(at));
+    QTest::mouseMove(view.viewport(),view.mapFromScene(moved),25);
+    const auto movedNode=view.item(first.id)->data;
+    QVERIFY(movedNode.pos!=left.pos);
+    QVERIFY(QLineF(view.item(id)->pos(),movedNode.pos+umlAnchorPoint(movedNode,view.item(id)->data.fromAnchor)).length()<1);
+    QTest::mouseRelease(view.viewport(),Qt::LeftButton,Qt::NoModifier,view.mapFromScene(moved));
+    view.history.undo(); QCOMPARE(view.item(first.id)->pos(),left.pos);
+    view.history.redo(); QCOMPARE(view.item(first.id)->pos(),movedNode.pos);
+
+    view.selected={first.id};const auto corner=movedNode.pos+QPointF(movedNode.size.width(),movedNode.size.height());
+    QTest::mousePress(view.viewport(),Qt::LeftButton,Qt::NoModifier,view.mapFromScene(corner));
+    QTest::mouseMove(view.viewport(),view.mapFromScene(corner+QPointF(35,0)),25);
+    QVERIFY(view.item(first.id)->data.size.width()>movedNode.size.width());
+    QVERIFY(view.item(id)->pos().x()>movedNode.pos.x()+movedNode.size.width());
+    QTest::mouseRelease(view.viewport(),Qt::LeftButton,Qt::NoModifier,view.mapFromScene(corner+QPointF(35,0)));
+    const auto wide=view.item(first.id)->data;
+    QTimer::singleShot(0,this,[&]{
+        auto *panel=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if(!panel) return;
+        auto *edit=panel->findChild<QTabWidget*>();
+        auto *attributes=qobject_cast<QTextEdit*>(edit->widget(1));
+        attributes->setPlainText("- name: str\n- age: int\n- address: str\n- town: str\n- email: str");
+        const auto visualHeight=view.item(first.id)->data.size.height();
+        const auto savedHeight=std::as_const(view.doc).find(first.id)->size.height();
+        const auto edgePosition=view.item(id)->pos();
+        panel->accept();
+        QVERIFY(visualHeight>savedHeight);
+        QVERIFY(edgePosition.y()>wide.pos.y()+wide.size.height()/2);
+    });
+    view.properties();
+    QVERIFY(view.item(first.id)->data.size.height()>wide.size.height());
+    view.history.undo(); QCOMPARE(view.item(first.id)->data.size,wide.size);
+    view.history.redo();
+
+    auto manual=view.doc;
+    auto *r=manual.find(id);
+    r->uml.manual=true;r->uml.waypoints={{365,95},{590,95}};
+    r->label="uczy się";r->uml.startMultiplicity="1";r->uml.endMultiplicity="0..*"; r->uml.endRole="student";
+    view.apply(manual);
+    view.selected={id};
+    const auto waypoint=r->uml.waypoints.first();
+    QTest::mousePress(view.viewport(),Qt::LeftButton,Qt::NoModifier,view.mapFromScene(waypoint));
+    QTest::mouseMove(view.viewport(),view.mapFromScene(waypoint+QPointF(10,-22)),25);
+    const auto revised=view.item(id)->data.uml.waypoints;
+    QVERIFY(revised.first()!=waypoint);
+    QTest::mouseRelease(view.viewport(),Qt::LeftButton,Qt::NoModifier,view.mapFromScene(waypoint+QPointF(10,-22)));
+    auto document=view.doc;
+    document.find(first.id)->pos+=QPointF(0,40);
+    document.resolve();
+    QCOMPARE(document.find(id)->uml.waypoints,revised);
+    view.selected={first.id,second.id};
+    view.operate(1);
+    QCOMPARE(view.doc.objects.size(),7);
+    const auto &cloned=view.doc.objects.last();
+    QVERIFY(umlEdge(cloned.kind));QVERIFY(cloned.from!=first.id && cloned.to!=second.id);
+    QVERIFY(!cloned.from.isEmpty() && !cloned.to.isEmpty());
+
+    for(int k=int(Kind::UmlClass);k<=int(Kind::UmlRealization);++k) {
+        Object symbol;symbol.kind=Kind(k);setupUml(symbol);symbol.end={105,45};
+        symbol.pos={40.,k*180.};
+        if(umlNode(symbol.kind)) {
+            symbol.uml.name="UmlPrzyklad"; symbol.uml.attributes="- name: str";symbol.uml.methods="+ describe()";
+            fitUml(symbol);
+        }
+        QVERIFY(!umlIcon(symbol.kind,false).isNull());
+        std::unique_ptr<CanvasObject> item(makeItem(symbol));
+        QSet<QRgb> backgrounds;
+        for(int style=0;style<5;++style) for(bool dark:{false,true}) {
+            symbol.uml.style=style; item->updateObject(symbol); item->setDarkPaper(dark);
+            QImage target(270,240,QImage::Format_ARGB32_Premultiplied);target.fill(Qt::transparent);
+            QPainter painter(&target);painter.translate(24,30);item->render(painter);painter.end();
+            QVERIFY(!item->outline().isEmpty());
+            if(umlNode(symbol.kind)) backgrounds.insert(target.pixel(60,40));
+        }
+        if(umlNode(symbol.kind)) QCOMPARE(backgrounds.size(),10);
+        document.objects.append(symbol);
+    }
+    const auto roundtrip=StorageManager::decode(StorageManager::encode(document));
+    QVERIFY(roundtrip); QCOMPARE(roundtrip->objects.size(),document.objects.size());
+    const auto *restored=roundtrip->find(id);
+    QCOMPARE(restored->uml.waypoints,revised);
+    QCOMPARE(restored->uml.endMultiplicity,"0..*");
+    QCOMPARE(restored->from,first.id);
+    QTemporaryDir tmp;
+    const auto job=PaginationEngine::plan(*roundtrip,{});
+    QVERIFY(!job.pages.isEmpty());
+    const auto output=tmp.filePath("diagram.pdf"); QVERIFY(ExportManager::write(output,job));
+    QProcess extract;extract.start("pdftotext",{output,"-"}); QVERIFY(extract.waitForFinished());
+    const auto plain=extract.readAllStandardOutput(); QVERIFY(plain.contains("Person")); QVERIFY(plain.contains("Student"));
 }
 
 QTEST_MAIN(WorkspaceTest)

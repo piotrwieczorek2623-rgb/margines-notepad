@@ -9,6 +9,7 @@ public:
     QString activeId() const { return current; }
     bool busy() const { return !current.isEmpty(); }
     void run(QString id, QString language, QString source, bool shared, int seconds);
+    void reset(const QString &id);
     void stop(QString reason = "Zatrzymano");
 signals:
     void progress(QString id, QString output, qint64 milliseconds);
@@ -23,5 +24,5 @@ private:
     QElapsedTimer clock;
     QString current;
     QByteArray marker, buffer;
-    bool persistent = false;
+    bool persistent = false, cancelling = false;
 };

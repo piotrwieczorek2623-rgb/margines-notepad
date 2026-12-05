@@ -13,6 +13,19 @@ void CellRunner::discard() {
     old->kill();
 }
 
+void CellRunner::reset(const QString &id) {
+    if(current!=id || cancelling) return;
+    if(!persistent || !process) {
+        current.clear(); buffer.clear();
+        stop();
+        return;
+    }
+    cancelling=true;
+    preview.stop(); timer.stop(); buffer.clear();
+    const QJsonObject command{{"cancel",QString::fromLatin1(marker)}};
+    process->write(QJsonDocument(command).toJson(QJsonDocument::Compact)+'\n');
+}
+
 void CellRunner::stop(QString reason) {
     discard();
     finish(reason);
@@ -23,7 +36,9 @@ void CellRunner::finish(QString status) {
     preview.stop();
     if (current.isEmpty()) return;
     const auto id = std::exchange(current, {});
-    emit result(id, QString::fromUtf8(buffer), status, clock.elapsed());
+    const auto output=std::exchange(buffer,{});
+    if(!std::exchange(cancelling,false))
+        emit result(id,QString::fromUtf8(output),status,clock.elapsed());
 }
 
 void CellRunner::drain() {
@@ -31,12 +46,12 @@ void CellRunner::drain() {
     buffer += process->readAll();
     if (buffer.size() > 128 * 1024) {
         buffer.truncate(128 * 1024);
-        stop("Przekroczono limit wyniku");
-        return;
+        if(!cancelling) {stop("Przekroczono limit wyniku");return;}
+        buffer=buffer.right(256);
     }
     const auto pos = buffer.lastIndexOf(marker);
     if (pos < 0 || !buffer.endsWith('\n')) {
-        if (!current.isEmpty() && !preview.isActive()) preview.start(100);
+        if (!current.isEmpty() && !cancelling && !preview.isActive()) preview.start(100);
         return;
     }
     bool valid = false;

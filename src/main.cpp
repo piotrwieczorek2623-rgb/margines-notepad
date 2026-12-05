@@ -1,3 +1,4 @@
+#include "uml.h"
 #include "sidebarmenu.h"
 #include "conversations.h"
 #include "theme.h"
@@ -372,6 +373,24 @@ private:
         shapes->setCheckable(true);
         for(auto kind : {Kind::Rectangle,Kind::Rounded,Kind::Ellipse,Kind::Diamond,Kind::Triangle,Kind::Frame,Kind::Callout,Kind::Table,Kind::Code})
             shapeMenu->addAction(kindName(kind),this,[this,kind]{canvas->choose(kind); canvas->setFocus();});
+        auto *uml=toolButton(toolRow,"shapes","UML · obiekty i relacje",[this]{canvas->setFocus();});
+        uml->setText("UML");uml->setToolButtonStyle(Qt::ToolButtonTextOnly);uml->setCheckable(true);
+        auto *umlMenu=new QMenu(uml);
+        umlMenu->setToolTipsVisible(true);ThemeManager::animateMenu(umlMenu);
+        uml->setMenu(umlMenu);uml->setPopupMode(QToolButton::InstantPopup);
+        auto populateUml=[this,umlMenu](bool night){
+            umlMenu->clear();
+            umlMenu->addSection("Obiekty");
+            for(int i=int(Kind::UmlClass);i<=int(Kind::UmlRealization);++i) {
+                const auto kind=Kind(i);
+                if(kind==Kind::UmlInheritance) umlMenu->addSection("Relacje");
+                const auto [local,english]=umlName(kind);
+                auto *action=umlMenu->addAction(umlIcon(kind,night),local,this,[this,kind]{canvas->choose(kind);canvas->setFocus();});
+                action->setToolTip(local+" · "+english);
+            }
+        };
+        populateUml(dark);
+        connect(canvas,&CanvasManager::themeChanged,umlMenu,populateUml);
         addTool(Kind::Image,"image"); addTool(Kind::Formula,"formula"); addTool(Kind::Cell,"code");
         addTool(Kind::Card,"card","B");
         addTool(Kind::Pen,"pen","P"); addTool(Kind::Marker,"marker");
@@ -379,9 +398,11 @@ private:
         shadow->setColor(QColor(34,48,93,42)); shadow->setBlurRadius(25); shadow->setOffset(0,5);
         toolbar->setGraphicsEffect(shadow);
         stage->installEventFilter(this);
-        connect(canvas,&CanvasManager::toolChanged,this,[this,shapes](Kind kind){
+        connect(canvas,&CanvasManager::toolChanged,this,[this,shapes,uml](Kind kind){
             for(auto it=tools.begin();it!=tools.end();++it) it.value()->setChecked(it.key()==int(kind));
-            shapes->setChecked(!tools.contains(int(kind)));
+            const bool isUml=umlNode(kind) || umlEdge(kind);
+            uml->setChecked(isUml);
+            shapes->setChecked(!isUml && !tools.contains(int(kind)));
         });
         tools[int(Kind::Select)]->setChecked(true);
         auto *bottom=new QWidget; bottom->setObjectName("bottom");

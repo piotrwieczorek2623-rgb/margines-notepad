@@ -34,11 +34,19 @@ Od tej pory `margines` uruchamia aplikację z dowolnego katalogu i otwiera bibli
 
 ## Interaktywne komórki kodu
 
-Wybierz ikonę kodu na pasku i kliknij płótno. Dwuklik w istniejącą komórkę otwiera edytor. Użyj **Ctrl+Enter**, aby uruchomić kod, lub **Shift+Enter**, aby również przejść do następnej komórki. **Stop** przerywa program. Po kliknięciu poza edytorem możesz przeciągnąć komórkę albo zmienić jej szerokość uchwytem. Dawny statyczny blok „Kod” pozostaje w menu kształtów.
+Wybierz ikonę kodu na pasku i kliknij płótno. Dwuklik w istniejącą komórkę otwiera edytor. Uruchom bieżącą komórkę skrótem **Ctrl+Enter** lub **Shift+Enter**. **Stop** przerywa program. **↻ Reset Cell** czyści wynik i czas wykonania, zachowując kod. Po kliknięciu poza edytorem możesz przeciągnąć komórkę albo zmienić jej szerokość uchwytem. Dawny statyczny blok „Kod” pozostaje w menu kształtów.
 
 Menu **⋯** pozwala zmienić limit czasu, numerację, skopiować, zwinąć lub wyczyścić wynik. Python ma opcję **Shared Session**. Komórki z tą opcją dzielą zmienne do restartu kernela, zatrzymania wykonywanej komórki współdzielonej lub zmiany notatki. Pozostałe uruchomienia zaczynają się w nowym procesie. Wynik i czas zapisują się w notatce. Eksport PDF uwzględnia także zwinięty wynik.
 
 Wykonywanie wymaga Linuksa z działającym bubblewrap, prlimit i systemowym Pythonem 3. Procesy widzą systemowe narzędzia z katalogu /usr i prywatną przestrzeń tymczasową. Katalog domowy i sieć są odizolowane. Brak izolacji lub narzędzia zatrzymuje uruchomienie. Java korzysta z kompilatora wbudowanego w środowisko Java 11 lub nowsze. Rust wymaga systemowego rustc. Interaktywne wprowadzanie danych ze standardowego wejścia jest wyłączone.
+
+## Diagramy UML
+
+Wybierz **UML** na pasku. Kliknij płótno, aby wstawić obiekt, lub przeciągnij, aby określić jego szerokość. Dwuklik w sekcję otwiera jej edycję. Przełączniki atrybutów i metod pozwalają uprościć klasę. Menu widoczności wstawia symbole na początku bieżącego wiersza.
+
+Relację rysujesz od jednego brzegu do drugiego. Możesz również wskazać początek i koniec osobnymi kliknięciami. Dla kompozycji i agregacji zacznij od obiektu nadrzędnego. Kliknięcie wewnątrz okienka pozwala aplikacji dobrać krawędź automatycznie. Przytrzymaj Shift podczas wybierania końca, aby umieścić go swobodnie.
+
+Zaznacz relację, aby przesunąć końce, węzły, odcinki lub etykiety. Menu **Przebieg relacji** pozwala przełączyć tryb, odwrócić kierunek i dodać punkt na wskazanym odcinku. Dwuklik w relację otwiera ustawienia opisu, ról i krotności.
 
 ## Praca na płótnie
 

@@ -4,7 +4,7 @@
 namespace {
 class Source final : public QPlainTextEdit {
 public:
-    std::function<void(bool)> execute;
+    std::function<void()> execute;
     bool numbered = true;
     Source() {
         setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
@@ -18,6 +18,13 @@ public:
     }
 protected:
     bool event(QEvent *event) override {
+        if(event->type()==QEvent::ShortcutOverride) {
+            const auto *key=static_cast<QKeyEvent*>(event);
+            if(key->key()==Qt::Key_Tab || key->key()==Qt::Key_Backtab ||
+                key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter) {
+                event->accept();return true;
+            }
+        }
         if(event->type()==QEvent::KeyPress) {
             auto *key=static_cast<QKeyEvent*>(event);
             if(key->key()==Qt::Key_Tab || key->key()==Qt::Key_Backtab) {
@@ -32,7 +39,7 @@ protected:
         const auto line=cursor.block().text();
         if(key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter) {
             if(key->modifiers() & (Qt::ControlModifier|Qt::ShiftModifier)) {
-                execute(key->modifiers().testFlag(Qt::ShiftModifier)); return;
+                execute(); return;
             }
             const auto prefix=line.left(cursor.positionInBlock());
             const auto first=prefix.indexOf(QRegularExpression("\\S"));
@@ -116,8 +123,14 @@ CellEditor::CellEditor(const Object &o):seconds(o.seconds) {
     language->setCurrentText(o.language);
     bar->addWidget(language);
     auto button=[&](QString text){ auto *b=new QToolButton; b->setText(text); bar->addWidget(b); return b; };
-    connect(button("▶ Run"),&QToolButton::clicked,this,[this]{emit execute(false);});
-    connect(button("■ Stop"),&QToolButton::clicked,this,&CellEditor::stop);
+    auto control=[&](QString text,QString tip){
+        auto *action=button(text);
+        action->setToolTip(tip); action->setAccessibleName(tip); action->setFocusPolicy(Qt::NoFocus);
+        return action;
+    };
+    connect(control("▶","Run · Uruchom (Ctrl+Enter lub Shift+Enter)"),&QToolButton::clicked,this,&CellEditor::execute);
+    connect(control("■","Stop · Zatrzymaj"),&QToolButton::clicked,this,&CellEditor::stop);
+    connect(control("↻","Reset Cell · Zresetuj komórkę"),&QToolButton::clicked,this,&CellEditor::reset);
     status=new QLabel; bar->addWidget(status,1);
     auto *more=button("⋯"); auto *menu=new QMenu(more);
     ThemeManager::animateMenu(menu); more->setMenu(menu); more->setPopupMode(QToolButton::InstantPopup);
@@ -154,7 +167,7 @@ CellEditor::CellEditor(const Object &o):seconds(o.seconds) {
     connect(input,&QPlainTextEdit::updateRequest,gutter,[gutter]{gutter->update();});
     connect(numbers,&QAction::toggled,input,resize);
     connect(source,&QPlainTextEdit::textChanged,this,[=,this]{resize(); emit modified();});
-    input->execute=[this](bool advance){emit execute(advance);};
+    input->execute=[this]{emit execute();};
     output=new QPlainTextEdit; output->setReadOnly(true); output->setFont(input->font()); layout->addWidget(output);
     connect(collapse,&QAction::toggled,this,[this]{output->setVisible(!collapse->isChecked()&&!output->toPlainText().isEmpty());adjustSize();});
     for(auto *edit : {source,output}) {

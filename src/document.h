@@ -7,7 +7,13 @@
 #include <memory>
 
 enum class Kind { Select, Text, Image, Arrow, Line, Rectangle, Rounded, Ellipse,
-                  Diamond, Triangle, Frame, Code, Formula, Table, Callout, Pen, Marker, Cell, Card };
+                  Diamond, Triangle, Frame, Code, Formula, Table, Callout, Pen, Marker, Cell, Card,
+                  UmlClass, UmlAbstract, UmlInterface, UmlObject, UmlAttributes, UmlMethods,
+                  UmlEnum, UmlPackage, UmlComment,
+                  UmlInheritance, UmlComposition, UmlAggregation, UmlAssociation, UmlDirected,
+                  UmlDependency, UmlRealization };
+inline bool umlNode(Kind kind) {return kind>=Kind::UmlClass && kind<=Kind::UmlComment;}
+inline bool umlEdge(Kind kind) {return kind>=Kind::UmlInheritance && kind<=Kind::UmlRealization;}
 inline QString uid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 
 struct CardStyle {
@@ -18,6 +24,18 @@ struct CardStyle {
     QStringList members;
     bool operator==(const CardStyle &) const = default;
 };
+struct UmlData {
+    QString name, attributes, methods, stereotype, family;
+    QColor border;
+    QString startMultiplicity, endMultiplicity, startRole, endRole;
+    int style=0, fontSize=12;
+    bool showAttributes=true, showMethods=true, shadow=true, manual=false;
+    bool autoFrom=false,autoTo=false;
+    qreal radius=9, curvature=.32;
+    QVector<QPointF> waypoints;
+    QPointF labelOffset,startOffset,endOffset;
+    bool operator==(const UmlData &) const = default;
+};
 struct Object {
     QString id = uid(), group, from, to, html, label, language = "C++";
     QString output, runStatus = "Gotowa";
@@ -25,6 +43,9 @@ struct Object {
     int seconds = 10;
     qint64 elapsed = 0;
     CardStyle card;
+    UmlData uml;
+    QVector<QPointF> routed;
+    bool umlBezier=false;
     QMap<int,QString> headingIds;
     Kind kind = Kind::Text;
     QPointF pos, end, fromAnchor{.5,.5}, toAnchor{.5,.5}, fromDirection, toDirection;
@@ -36,7 +57,7 @@ struct Object {
     QPolygonF points;
     QByteArray asset;
     QImage image;
-    bool connector() const { return kind == Kind::Arrow || kind == Kind::Line; }
+    bool connector() const { return kind == Kind::Arrow || kind == Kind::Line || umlEdge(kind); }
     bool flowing() const { return kind == Kind::Cell || kind == Kind::Text || kind == Kind::Code || kind == Kind::Formula || kind == Kind::Table; }
     bool drawing() const { return kind == Kind::Pen || kind == Kind::Marker; }
     QRectF box() const { return {{0,0}, size}; }

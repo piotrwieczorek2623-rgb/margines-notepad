@@ -32,6 +32,7 @@ void render(QPainter &p,const Items &items,const ExportJob &job,int number) {
     p.setClipRect(page.source);
     for(const auto &item : items) {
         if(!item->sceneBoundingRect().intersects(page.source)) continue;
+        if(umlNode(item->data.kind) || umlEdge(item->data.kind)) item->setDarkPaper(job.options.background.lightness()<120);
         p.save();
         p.translate(item->pos());
         p.rotate(item->rotation());

@@ -1,3 +1,4 @@
+#include "uml.h"
 #include "theme.h"
 #include "canvas.h"
 #include <QtConcurrent/QtConcurrentRun>
@@ -76,7 +77,7 @@ static void drawTextDocument(QPainter &p,const QTextDocument &doc,QColor ink) {
 }
 void CanvasObject::updateObject(const Object &object) {
     prepareGeometryChange();
-    const bool layout=object.kind==Kind::Cell || data.label!=object.label || data.html!=object.html || data.size.width()!=object.size.width() || data.ink!=object.ink;
+    const bool layout=umlNode(object.kind) || object.kind==Kind::Cell || data.label!=object.label || data.html!=object.html || data.size.width()!=object.size.width() || data.ink!=object.ink;
     data=object;
     if(layout) rebuild();
     setPos(data.pos);
@@ -306,6 +307,8 @@ void ArrowObject::render(QPainter &p) const {
     }
 }
 CanvasObject *makeItem(const Object &o) {
+    if(umlNode(o.kind)) return new UmlNodeItem(o);
+    if(umlEdge(o.kind)) return new UmlEdgeItem(o);
     if(o.connector()) return new ArrowObject(o);
     if(o.kind==Kind::Image) return new ImageObject(o);
     if(o.kind==Kind::Formula) return new FormulaObject(o);
@@ -313,6 +316,7 @@ CanvasObject *makeItem(const Object &o) {
     return new ShapeObject(o);
 }
 void fitText(Object &o) {
+    if(umlNode(o.kind)) {fitUml(o);return;}
     if(o.kind==Kind::Formula) {
         const auto intrinsic=MathLayout(o.label).size();
         o.size=QSizeF(intrinsic.width()+16,intrinsic.height()+16).expandedTo({44,30});
@@ -364,6 +368,7 @@ QVector<Object> SelectionManager::clone(const QVector<Object> &input,QPointF off
         QStringList members;
         for(const auto &member:o.card.members) if(ids.contains(member)) members.append(ids.value(member));
         o.card.members=members;
+        for(auto &point:o.uml.waypoints) point+=offset;
         o.pos+=offset;
     }
     return output;
@@ -387,9 +392,9 @@ std::optional<Kind> ShortcutManager::tool(int key) {
 
 CanvasManager::CanvasManager(QWidget *parent):QGraphicsView(parent),history(this),world(this) {
     auto completed=[this](QString id,QString output,QString status,qint64 elapsed){
+        const auto before=doc;
         auto *o=doc.find(id);
         if(!o || o->kind!=Kind::Cell) return;
-        const auto before=doc;
         o->output=output; o->runStatus=status; o->elapsed=elapsed;
         fitText(*o);
         if(cellEditor && cellId==id) cellEditor->display(*o);
@@ -491,7 +496,8 @@ void CanvasManager::sync() {
                   visual->data.html!=o.html || visual->data.label!=o.label || visual->data.angle!=o.angle ||
                   visual->data.z!=o.z || visual->data.ink!=o.ink || visual->data.fill!=o.fill ||
                   visual->data.stroke!=o.stroke || visual->data.width!=o.width || visual->data.heads!=o.heads ||
-                  visual->data.route!=o.route || visual->data.dashed!=o.dashed || visual->data.points!=o.points || visual->data.card!=o.card) {
+                  visual->data.route!=o.route || visual->data.dashed!=o.dashed || visual->data.points!=o.points || visual->data.card!=o.card || visual->data.kind!=o.kind || visual->data.uml!=o.uml ||
+                  visual->data.routed!=o.routed || visual->data.umlBezier!=o.umlBezier) {
             visual->updateObject(o);
         }
     }
@@ -517,6 +523,7 @@ void CanvasManager::choose(Kind kind) {
     selecting=false; moved=false; handle=0; guides.clear(); marquee={};
     tools.active=kind;
     tools.draft.reset();
+    umlHover.clear();
     updateDraft();
     viewport()->setCursor(kind==Kind::Select ? Qt::ArrowCursor : Qt::CrossCursor);
     emit toolChanged(kind);
@@ -531,6 +538,7 @@ void CanvasManager::zoom(qreal factor) {
 void CanvasManager::resetZoom() { zoom(1./transform().m11()); }
 void CanvasManager::setDark(bool value) {
     dark=value;
+    emit themeChanged(dark);
     if(cellEditor) cellEditor->setDark(value);
     if(preview) preview->setDarkPaper(value);
     for(auto *visual : std::as_const(visuals)) visual->setDarkPaper(value);
@@ -560,7 +568,23 @@ void CanvasManager::anchor(Object &o,bool start,QPointF position) {
     auto &direction=start ? o.fromDirection : o.toDirection;
     id.clear();
     direction={};
+    auto &automatic=start?o.uml.autoFrom:o.uml.autoTo;
+    if(umlEdge(o.kind)) automatic=false;
     if(!tools.attach) return;
+    if(umlEdge(o.kind)) {
+        const auto *node=umlTarget(position);
+        umlHover=node?node->data.id:QString();
+        if(!node) return;
+        id=node->data.id;
+        const auto local=node->mapFromScene(position);
+        fraction=umlAnchorAt(node->data,local);
+        const auto target=node->mapToScene(umlAnchorPoint(node->data,fraction));
+        automatic=node->data.box().contains(local) && QLineF(target,position).length()>12/transform().m11();
+        direction=node->mapToScene(umlAnchorNormal(fraction))-node->scenePos();
+        if(start) {o.end+=o.pos-target;o.pos=target;}
+        else o.end=target-o.pos;
+        return;
+    }
     auto *node=hit(position,true);
     if(!node) return;
     const auto b=node->data.box();
@@ -630,12 +654,36 @@ void CanvasManager::add(Object object,bool startEditing) {
     commit(before,doc.find(id)->kind==Kind::Card?"Utwórz okienko":"Dodaj obiekt");
     if(startEditing) edit(id);
 }
+CanvasObject *CanvasManager::umlTarget(QPointF p) const {
+    const auto tolerance=24/transform().m11();
+    CanvasObject *nearest=nullptr;
+    qreal distance=tolerance;
+    for(auto *hit:world.items(QRectF(p-QPointF(tolerance,tolerance),QSizeF(2*tolerance,2*tolerance)))) {
+        auto *node=dynamic_cast<CanvasObject*>(hit);
+        if(!node || node==preview || !umlNode(node->data.kind)) continue;
+        const auto local=node->mapFromScene(p);
+        if(node->shape().contains(local)) return node;
+        const auto target=node->mapToScene(umlAnchorPoint(node->data,umlAnchorAt(node->data,local)));
+        const auto d=QLineF(p,target).length();
+        if(d<distance) {distance=d;nearest=node;}
+    }
+    return nearest;
+}
+void CanvasManager::resolveUmlDraft() {
+    if(!tools.draft || !umlEdge(tools.draft->kind)) return;
+    QVector<Object> nodes;
+    for(const auto &o:std::as_const(doc.objects)) if(umlNode(o.kind)) nodes.append(o);
+    nodes.append(*tools.draft);
+    resolveUml(nodes);
+    *tools.draft=nodes.last();
+}
 void CanvasManager::updateDraft() {
     if(!tools.draft) {
         delete preview;
         preview=nullptr;
         return;
     }
+    resolveUmlDraft();
     if(!preview) {
         preview=makeItem(*tools.draft);
         world.addItem(preview);
@@ -649,7 +697,7 @@ void CanvasManager::draftAt(QPointF p,Qt::KeyboardModifiers mods) {
     if(o.connector()) {
         o.end=angled(o.pos,p,mods)-o.pos;
         if(!(mods&Qt::ShiftModifier)) anchor(o,false,p);
-        else { o.to.clear(); o.toDirection={}; }
+        else { o.to.clear(); o.toDirection={}; umlHover.clear(); }
     } else if(o.drawing()) {
         if(o.points.isEmpty() || QLineF(o.points.last(),p-o.pos).length()>1.5) o.points.append(p-o.pos);
     } else {
@@ -662,6 +710,7 @@ void CanvasManager::draftAt(QPointF p,Qt::KeyboardModifiers mods) {
         const auto rect=QRectF(press,end).normalized();
         o.pos=rect.topLeft();
         o.size=rect.size().expandedTo({16,16});
+        if(umlNode(o.kind)) fitUml(o);
     }
     updateDraft();
 }
@@ -698,9 +747,33 @@ void CanvasManager::drawForeground(QPainter *p,const QRectF &) {
         if(!o->locked) {
             p->setBrush(dark?QColor("#232a3b"):Qt::white);
             for(auto point : handles) p->drawEllipse(point,radius,radius);
+            if(umlEdge(o->kind)) {
+                const auto &waypoints=o->uml.manual?o->uml.waypoints:o->routed;
+                const int start=o->uml.manual?0:1, end=waypoints.size()-(o->uml.manual?0:1);
+                for(int i=start;i<end;++i) {
+                    const auto point=waypoints[i];
+                    p->drawRect(QRectF(point-QPointF(radius,radius),QSizeF(2*radius,2*radius)));
+                }
+                if(o->route==1) for(int i=1;i<o->routed.size();++i) {
+                    const auto a=o->routed[i-1],b=o->routed[i];
+                    if(QLineF(a,b).length()<20/transform().m11()) continue;
+                    const auto mid=(a+b)/2;
+                    p->drawRoundedRect(QRectF(mid-QPointF(1.6*radius,radius*.7),QSizeF(3.2*radius,1.4*radius)),radius*.4,radius*.4);
+                }
+            }
         }
     }
-    if(tools.attach && tools.draft && tools.draft->connector()) {
+    if(auto *node=item(umlHover);node && (tools.draft || handle==1 || handle==2 || umlEdge(tools.active))) {
+        p->setPen(QPen(accent,0));p->setBrush(Qt::NoBrush);
+        p->drawPath(node->mapToScene(node->outline()));
+        p->setBrush(dark?QColor("#232a3b"):Qt::white);
+        for(const auto &fraction:{QPointF(.5,0),QPointF(1,.5),QPointF(.5,1),QPointF(0,.5)})
+            p->drawEllipse(node->mapToScene(umlAnchorPoint(node->data,fraction)),radius,radius);
+        const auto fraction=umlAnchorAt(node->data,node->mapFromScene(lastMouse));
+        p->setBrush(accent);
+        p->drawEllipse(node->mapToScene(umlAnchorPoint(node->data,fraction)),radius*1.35,radius*1.35);
+    }
+    if(tools.attach && tools.draft && tools.draft->connector() && !umlEdge(tools.draft->kind)) {
         if(auto *node=hit(lastMouse,true)) {
             const auto b=node->data.box();
             p->setBrush(dark?QColor("#232a3b"):Qt::white);
@@ -727,7 +800,7 @@ void CanvasManager::mousePressEvent(QMouseEvent *e) {
     if(editor && editor->contains(editor->mapFromScene(p))) { QGraphicsView::mousePressEvent(e); return; }
     finishEdit();
     setFocus();
-    press=p; moved=false; handle=0;
+    press=p; moved=false; handle=0; umlHandleIndex=-1;
     const auto kind=tools.active;
     if(kind!=Kind::Select) {
         if(kind==Kind::Cell || kind==Kind::Text || kind==Kind::Code || kind==Kind::Formula || kind==Kind::Table || kind==Kind::Image) {
@@ -753,6 +826,7 @@ void CanvasManager::mousePressEvent(QMouseEvent *e) {
         }
         Object o; o.kind=kind; o.pos=snap(p); press=o.pos;
         o.heads=kind==Kind::Line ? 0 : 1;
+        if(umlNode(kind) || umlEdge(kind)) setupUml(o);
         if(o.connector()) anchor(o,true,p);
         if(o.drawing()) o.points.append(QPointF());
         if(kind==Kind::Marker) { o.width=18; o.stroke=QColor("#f3ad27"); }
@@ -773,9 +847,14 @@ void CanvasManager::mousePressEvent(QMouseEvent *e) {
             const auto corners=item(id)->mapToScene(o->box());
             for(int i=0;i<4;++i) if(near(corners[i])) {handle=3+i;break;}
         } else if(!o->connector() && near(item(id)->mapToScene(o->box().bottomRight()))) handle=3;
+        if(!handle && umlEdge(o->kind)) beginUmlHandle(*o,*item(id),p,10/transform().m11());
         if(handle) { handleId=id; gesture=doc; return; }
     }
     const auto *visual=hit(p);
+    if(visual && visual->data.kind==Kind::Cell && visual->mapFromScene(p).y()<30
+            && !e->modifiers().testFlag(Qt::ShiftModifier)) {
+        setSelection({visual->data.id});editCell(visual->data.id);return;
+    }
     auto ids=(e->modifiers()&Qt::ShiftModifier) ? selected : QSet<QString>{};
     if(visual) {
         const auto id=visual->data.id;
@@ -808,7 +887,13 @@ void CanvasManager::mouseMoveEvent(QMouseEvent *e) {
         viewport()->update();
         return;
     }
-    if(!gesture) { QGraphicsView::mouseMoveEvent(e); return; }
+    if(!gesture) {
+        if(umlEdge(tools.active) && tools.attach) {
+            const auto *node=umlTarget(lastMouse);
+            umlHover=node?node->data.id:QString(); viewport()->update();
+        }
+        QGraphicsView::mouseMoveEvent(e); return;
+    }
     if(!moved && QLineF(press,lastMouse).length()*transform().m11()<3) return;
     moved=true;
     if(handle) {
@@ -822,6 +907,29 @@ void CanvasManager::mouseMoveEvent(QMouseEvent *e) {
         } else if(handle==2) {
             o->end=angled(o->pos,lastMouse,e->modifiers())-o->pos;
             if(!(e->modifiers()&Qt::ShiftModifier)) anchor(*o,false,lastMouse); else o->to.clear();
+        } else if(handle==7) {
+            const auto offset=snap(lastMouse)-press;
+            if(umlHandleIndex==0) o->uml.labelOffset=original->uml.labelOffset+offset;
+            else if(umlHandleIndex==1) o->uml.startOffset=original->uml.startOffset+offset;
+            else o->uml.endOffset=original->uml.endOffset+offset;
+        } else if(handle==8 || handle==9) {
+            o->uml.manual=true;
+            o->uml.waypoints=original->uml.manual && handle==8?original->uml.waypoints:
+                original->routed.mid(1,qMax(0,original->routed.size()-2));
+            if(handle==8 && umlHandleIndex<o->uml.waypoints.size()) {
+                o->uml.waypoints[umlHandleIndex]=snap(lastMouse);
+            } else if(handle==9) {
+                QVector<QPointF> route=original->routed;
+                if(umlHandleIndex>0 && umlHandleIndex<route.size()) {
+                    auto &a=route[umlHandleIndex-1], &b=route[umlHandleIndex];
+                    const auto next=snap(lastMouse);
+                    if(qFuzzyCompare(a.x(),b.x())) {a.setX(next.x());b.setX(next.x());}
+                    else {a.setY(next.y());b.setY(next.y());}
+                    if(umlHandleIndex==1) route.prepend(original->pos);
+                    if(umlHandleIndex==original->routed.size()-1) route.append(original->pos+original->end);
+                    o->uml.waypoints=route.mid(1,qMax(0,route.size()-2));
+                }
+            }
         } else if(o->kind==Kind::Card) {
             QTransform rotation; rotation.rotate(original->angle);
             const auto local=rotation.inverted().map(snap(lastMouse)-original->pos);
@@ -889,7 +997,13 @@ void CanvasManager::mouseMoveEvent(QMouseEvent *e) {
             if(!selected.contains(o.id) || o.locked) continue;
             const auto &old=std::as_const(gesture->objects)[i];
             o.pos=old.pos+delta;
-            if(o.connector()) o.end=old.end;
+            if(o.connector()) {
+                o.end=old.end;
+                if(umlEdge(o.kind) && o.uml.manual) {
+                    o.uml.waypoints=old.uml.waypoints;
+                    for(auto &point:o.uml.waypoints) point+=delta;
+                }
+            }
         }
     }
     sync();
@@ -901,6 +1015,12 @@ void CanvasManager::mouseReleaseEvent(QMouseEvent *e) {
         return;
     }
     if(e->button()!=Qt::LeftButton) { QGraphicsView::mouseReleaseEvent(e); return; }
+    if(tools.draft && umlEdge(tools.draft->kind) && QLineF(press,mapToScene(e->pos())).length()*transform().m11()>8) {
+        draftAt(mapToScene(e->pos()),e->modifiers());
+        const auto edge=*tools.draft;
+        if(!edge.end.isNull()) {choose(Kind::Select);add(edge);}
+        return;
+    }
     if(tools.draft && !tools.draft->connector()) {
         const auto point=mapToScene(e->pos());
         if(tools.draft->kind==Kind::Card || QLineF(press,point).length()>5) draftAt(point,e->modifiers());
@@ -931,7 +1051,10 @@ void CanvasManager::mouseDoubleClickEvent(QMouseEvent *e) {
     if(tools.active!=Kind::Select || editing() || e->button()!=Qt::LeftButton) { QGraphicsView::mouseDoubleClickEvent(e); return; }
     gesture.reset(); selecting=false;
     const auto p=mapToScene(e->pos());
-    if(auto *v=hit(p)) edit(v->data.id);
+    if(auto *v=hit(p)) {
+        if(auto *node=dynamic_cast<UmlNodeItem*>(v)) editUml(node->data,node->compartment(node->mapFromScene(p)));
+        else edit(v->data.id);
+    }
     else {
         Object o; o.pos=snap(p); o.fill=Qt::transparent;
         add(std::move(o),true);
@@ -940,6 +1063,7 @@ void CanvasManager::mouseDoubleClickEvent(QMouseEvent *e) {
 void CanvasManager::edit(const QString &id) {
     auto *o=doc.find(id);
     if(!o || o->locked || o->drawing()) return;
+    if(umlNode(o->kind) || umlEdge(o->kind)) {editUml(*o);return;}
     if(o->kind==Kind::Cell) { editCell(id); return; }
     if(o->kind==Kind::Card) { cardProperties(*o); return; }
     if(o->connector() || o->kind==Kind::Image || o->kind==Kind::Code || o->kind==Kind::Formula) {
@@ -1164,7 +1288,7 @@ void CanvasManager::importFiles(const QList<QUrl> &urls,QPointF position) {
 void CanvasManager::copy() {
     if(editor) { QApplication::clipboard()->setText(editor->textCursor().selectedText()); return; }
     DocumentManager subset;
-    for(const auto &o : std::as_const(doc.objects)) if(selected.contains(o.id)) subset.objects.append(o);
+    for(const auto &o : std::as_const(doc.objects)) if(selected.contains(o.id) || (umlEdge(o.kind) && selected.contains(o.from) && selected.contains(o.to))) subset.objects.append(o);
     if(subset.objects.isEmpty()) return;
     auto *mime=new QMimeData;
     mime->setData(objectMime,StorageManager::encode(subset));
@@ -1221,7 +1345,7 @@ void CanvasManager::operate(int action) {
         selected.clear();
     } else if(action==1) {
         QVector<Object> objects;
-        for(const auto &o : std::as_const(doc.objects)) if(selected.contains(o.id)) objects.append(o);
+        for(const auto &o : std::as_const(doc.objects)) if(selected.contains(o.id) || (umlEdge(o.kind) && selected.contains(o.from) && selected.contains(o.to))) objects.append(o);
         selected.clear();
         for(auto &o : SelectionManager::clone(objects,{24,24})) { selected.insert(o.id); doc.objects.append(o); }
     } else if(action>=10) SelectionManager::align(doc,selected,action-10);
@@ -1381,6 +1505,7 @@ void CanvasManager::properties() {
     const auto *original=std::as_const(doc).find(*selected.cbegin());
     if(!original) return;
     auto value=*original;
+    if(umlNode(value.kind) || umlEdge(value.kind)) {editUml(value);return;}
     if(value.kind==Kind::Card) {cardProperties(value);return;}
     QDialog dialog(this);
     dialog.setWindowTitle("Właściwości obiektu");
@@ -1501,7 +1626,16 @@ void CanvasManager::contextMenuEvent(QContextMenuEvent *e) {
         const auto id=hovered?hovered->data.id:*selected.cbegin();
         if(const auto *o=std::as_const(doc).find(id); o && o->kind==Kind::Card)
             menu.addAction("Właściwości okienka",this,[this,id]{if(const auto *card=std::as_const(doc).find(id)) cardProperties(*card);});
-        else menu.addAction("Właściwości",this,&CanvasManager::properties);
+        else if(const auto *o=std::as_const(doc).find(id); o && (umlEdge(o->kind) || umlNode(o->kind))) {
+            menu.addAction("Właściwości UML",this,[this,id]{if(const auto *current=std::as_const(doc).find(id)) editUml(*current);});
+            if(umlEdge(o->kind)) {
+                auto *route=menu.addMenu("Przebieg relacji");
+                const auto point=mapToScene(e->pos());
+                const QStringList commands={"Automatyczna trasa","Ręczna trasa","Resetuj przebieg strzałki",
+                    "Odłącz początek","Odłącz koniec","Odwróć relację","Dodaj punkt pośredni","Usuń najbliższy punkt pośredni"};
+                for(int i=0;i<commands.size();++i) route->addAction(commands[i],this,[this,id,i,point]{changeUmlRoute(id,i,point);});
+            }
+        } else menu.addAction("Właściwości",this,&CanvasManager::properties);
         menu.addAction("Utwórz okienko wokół zaznaczenia",this,[this]{
             surroundSelection(QSettings().value("card/defaultPadding",defaultCardPadding).toInt());
         });
@@ -1573,6 +1707,7 @@ void CanvasManager::editCell(QString id) {
         commit(before,"Edytuj komórkę");
     });
     connect(cellEditor,&CellEditor::execute,this,&CanvasManager::runCell);
+    connect(cellEditor,&CellEditor::reset,this,[this,id]{resetCell(id);});
     connect(cellEditor,&CellEditor::restart,this,[this]{kernel.stop("Zrestartowano kernel"); emit status("Zrestartowano kernel Pythona");});
     connect(cellEditor,&CellEditor::stop,this,[this,id]{
         if(independent.activeId()==id) independent.stop();
@@ -1580,33 +1715,30 @@ void CanvasManager::editCell(QString id) {
     });
 }
 
-void CanvasManager::runCell(bool advance) {
+void CanvasManager::runCell() {
+    const auto before=doc;
     auto *o=doc.find(cellId);
     if(!o || o->locked) return;
     auto &runner=o->shared ? kernel : independent;
     if(runner.busy() || independent.activeId()==cellId || kernel.activeId()==cellId) {
         emit status("Trwa wykonywanie komórki"); return;
     }
-    const auto before=doc;
     o->runStatus="W toku"; o->elapsed=0; o->output.clear();
     cellEditor->display(*o);
     const auto running=*o;
     commit(before,"Uruchom komórkę");
     runner.run(running.id,running.language,running.label,running.shared,running.seconds);
-    if(!advance) return;
-    bool found=false;
-    for(const auto &candidate : std::as_const(doc.objects)) {
-        if(found && candidate.kind==Kind::Cell && !candidate.locked) {
-            const QString next=candidate.id;
-            ensureVisible(item(next)); setSelection({next}); editCell(next); return;
-        }
-        if(candidate.id==running.id) found=true;
-    }
-    finishEdit();
-    Object next; next.kind=Kind::Cell; next.language=running.language; next.shared=running.shared;
-    next.size.setWidth(running.size.width());
-    next.pos=running.pos+QPointF(0,qMax(150.,running.size.height())+24);
-    add(next,true); ensureVisible(cellProxy);
+}
+
+void CanvasManager::resetCell(const QString &id) {
+    const auto before=doc;
+    auto *cell=doc.find(id);
+    if(!cell || cell->kind!=Kind::Cell || cell->locked) return;
+    independent.reset(id); kernel.reset(id);
+    cell->output.clear(); cell->runStatus="Gotowa"; cell->elapsed=0;
+    fitText(*cell);
+    if(cellEditor && cellId==id) {cellEditor->display(*cell);cellEditor->focusSource();}
+    commit(before,"Zresetuj komórkę");
 }
 
 QVector<Heading> CanvasManager::headings() const {
@@ -1722,4 +1854,26 @@ void CanvasManager::moveHeading(const QString &id,const QString &target,bool aft
     const auto before=doc;
     doc.outlineOrder=order;
     commit(before,"Zmień kolejność nagłówków");
+}
+
+
+bool CanvasManager::beginUmlHandle(const Object &edge,const CanvasObject &visual,QPointF point,qreal tolerance) {
+    const auto near=[&](QPointF at){return QLineF(at,point).length()<tolerance;};
+    const auto &waypoints=edge.uml.manual?edge.uml.waypoints:edge.routed;
+    const int first=edge.uml.manual?0:1;
+    const int count=waypoints.size()-(edge.uml.manual?0:1);
+    for(int i=first;i<count;++i) if(near(waypoints[i])) {
+        handle=8;umlHandleIndex=i-first;return true;
+    }
+    if(edge.route==1) for(int i=1;i<edge.routed.size();++i) {
+        const auto a=edge.routed[i-1],b=edge.routed[i];
+        if(QLineF(a,b).length()>=2*tolerance && near((a+b)/2)) {
+            handle=9;umlHandleIndex=i;return true;
+        }
+    }
+    const auto labels=static_cast<const UmlEdgeItem &>(visual).labels();
+    for(int i=0;i<3;++i) if(labels[i].contains(visual.mapFromScene(point))) {
+        handle=7;umlHandleIndex=i;return true;
+    }
+    return false;
 }

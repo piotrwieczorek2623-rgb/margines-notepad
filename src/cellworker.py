@@ -1,6 +1,10 @@
 """Runs only inside the private cell filesystem created by CellRunner."""
 import json
 import os
+import queue
+import signal
+import tempfile
+import threading
 import shutil
 import subprocess
 import sys
@@ -45,15 +49,59 @@ def execute(request, namespace):
 namespace = {"__name__": "__main__"}
 channel = sys.stdin
 sys.stdin = open(os.devnull)
-for line in channel:
-    request = json.loads(line)
+requests = queue.SimpleQueue()
+cancelled = set()
+active = None
+completed = None
+main_thread = threading.get_ident()
+workspace = os.getcwd()
+
+
+def read_requests():
+    for line in channel:
+        request = json.loads(line)
+        if "cancel" in request:
+            marker = request["cancel"]
+            if marker == completed:
+                continue
+            cancelled.add(marker)
+            if marker == active:
+                signal.pthread_kill(main_thread, signal.SIGINT)
+        else:
+            requests.put(request)
+    requests.put(None)
+
+
+def interrupt(signum, frame):
+    if active in cancelled:
+        raise KeyboardInterrupt
+
+
+signal.signal(signal.SIGINT, interrupt)
+threading.Thread(target=read_requests, daemon=True).start()
+while (request := requests.get()) is not None:
+    marker = request["marker"]
     try:
-        status = execute(request, namespace)
+        # A run owns its scratch directory. The shared namespace lives outside it.
+        with tempfile.TemporaryDirectory(dir=workspace) as scratch:
+            try:
+                os.chdir(scratch)
+                active = marker
+                if marker in cancelled:
+                    raise KeyboardInterrupt
+                status = execute(request, namespace)
+            finally:
+                active = None
+                os.chdir(workspace)
+    except KeyboardInterrupt:
+        status = 130
     except BaseException:
         traceback.print_exc()
         status = 1
+    completed = marker
+    cancelled.discard(marker)
     sys.stderr.flush()
     sys.stdout.flush()
-    print(request["marker"] + str(status), flush=True)
+    print(marker + str(status), flush=True)
     if not request["shared"]:
         break
